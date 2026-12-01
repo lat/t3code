@@ -57,6 +57,7 @@ describe("buildChart", () => {
         costUsd: 2,
         totalTokens: 2,
         byProvider: new Map([["claude" as const, { costUsd: 2, totalTokens: 2 }]]),
+        byModel: new Map(),
       },
     ],
   ]);
@@ -78,6 +79,7 @@ describe("buildChart", () => {
           costUsd: 0.01,
           totalTokens: 10,
           byProvider: new Map([["claude" as const, { costUsd: 0.01, totalTokens: 10 }]]),
+          byModel: new Map(),
         },
       ],
     ]);
