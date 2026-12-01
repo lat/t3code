@@ -21,7 +21,8 @@ step below in order and asks before anything you'd want a say in:
 
 1. Merges the official changes, installs dependencies and runs the checks. If the only failure is
    the ChatView "rightPanelOpen" test, which also fails on the official version, it carries on;
-   any other failure asks whether to continue.
+   any other failure asks whether to continue, and if you say no, hands the failure to an agent
+   in T3 (see below).
 2. Asks whether to try the build in a dev window first. Press Enter to skip.
 3. Builds the app, which takes several minutes.
 4. Asks to quit T3, pauses the background service, then backs up `~/.t3/userdata` to
@@ -39,6 +40,13 @@ If the merge has conflicts, it stops and lists them. Fix them (see below), `git 
 run `t3update` again; it finishes the merge and carries on. `t3update --help` lists the options,
 such as `--skip-checks`, `--build-only` and `--no-push`. The script lives on `ui/home-dashboard`,
 so run it with that branch checked out.
+
+When the merge conflicts or fails, or dependencies, checks or the build fail, it also opens a
+thread in T3 (in the `~/.t3` project) asking an agent to fix it, with the error lines and the path
+to the full log (kept in `.git/t3update/`). When the agent is done, run the command it gives you:
+`t3update` after a merge, `t3update --rebuild` after anything else. A rerun that hits the same
+failure on the same commits doesn't open a second thread. If T3 isn't running, the prompt goes to
+your clipboard instead. Pass `--no-agent` to turn this off.
 
 The rest of this guide is what the script does, in case you need to do a step by hand.
 

@@ -22,6 +22,11 @@ KNOWN_FAILURE="a shortcut conditioned on rightPanelOpen"
 SERVICE_LABEL="com.t3tools.t3code.service"
 SERVICE_PLIST="$HOME/Library/LaunchAgents/$SERVICE_LABEL.plist"
 SELF="$REPO/scripts/update-fork.sh"
+T3_CLI="$HOME/.t3/bin/t3"
+# When the merge, checks or build fail, a thread in this T3 project asks an agent to fix it.
+AGENT_PROJECT="$HOME/.t3"
+# Logs of failed steps. Inside .git so they're never committed.
+LOG_DIR="$REPO/.git/t3update"
 
 export PATH="$HOME/.local/share/vite-plus/bin:$PATH"
 [ -f "$HOME/.cargo/env" ] && . "$HOME/.cargo/env"
@@ -64,7 +69,7 @@ service_loaded() { launchctl print "gui/$(id -u)/$SERVICE_LABEL" >/dev/null 2>&1
 # one failed step, one failed test, no timeouts or unhandled errors, and that test is the known one.
 only_known_failure() {
   local text summary failed_steps failed_tests
-  text="$(sed $'s/\x1b\\[[0-9;?]*[A-Za-z]//g' "$1")"
+  text="$(plain_log "$1")"
   summary="$(sed -n '/check:changed summary/,$p' <<<"$text")"
   [ -n "$summary" ] || return 1
   grep -q 'TIMEOUT' <<<"$summary" && return 1
@@ -74,6 +79,80 @@ only_known_failure() {
   [ "$failed_tests" = 1 ] || return 1
   grep -qE '^ *Errors +[0-9]+ error' <<<"$text" && return 1
   grep -qF "$KNOWN_FAILURE" <<<"$text"
+}
+
+# Prints the log file $1 without color codes.
+plain_log() { sed $'s/\x1b\\[[0-9;?]*[A-Za-z]//g' "$1"; }
+
+# Creates an empty log file for step $1 and prints its path. Only the 10 newest logs are kept.
+new_log() {
+  local f
+  mkdir -p "$LOG_DIR"
+  f="$LOG_DIR/$(date +%F-%H%M%S)-$1.log"
+  : >"$f"
+  ls -1t "$LOG_DIR"/*.log 2>/dev/null | tail -n +11 | while read -r old; do rm -f "$old"; done
+  printf '%s' "$f"
+}
+
+# The part of log $1 an agent needs first: its error lines, then its last lines.
+log_excerpt() {
+  local text errors
+  text="$(plain_log "$1")"
+  errors="$(grep -E 'error TS[0-9]+|(^| )FAIL |✗|×|ERR_|Error: ' <<<"$text" | grep -v 'TaggedError' | head -n 40 || true)"
+  [ -n "$errors" ] && printf 'Error lines:\n```\n%s\n```\n\n' "$errors"
+  printf 'Last 40 lines:\n```\n%s\n```\n' "$(tail -n 40 <<<"$text")"
+}
+
+# Opens a thread in T3 that asks an agent to fix a failed step, so you only have to rerun the script.
+#   hand_to_agent <title> <what happened> <what to do> <command to rerun> [log file]
+# Skipped with --no-agent. It won't open a second thread for the same failure on the same commits.
+# If T3 can't be reached, the prompt goes to the clipboard instead.
+hand_to_agent() {
+  local title="$1" what="$2" todo="$3" rerun="$4" log="${5:-}" key prompt out file
+  local history="" logpart=""
+  [ "$AGENT" = 1 ] || return 0
+
+  mkdir -p "$LOG_DIR"
+  key="$title $(git rev-parse HEAD) $(git rev-parse -q --verify "$UPSTREAM" || true)"
+  if [ -f "$LOG_DIR/last-thread" ] && [ "$(sed -n 1p "$LOG_DIR/last-thread")" = "$key" ]; then
+    info "A T3 thread for this failure is already open (thread $(sed -n 2p "$LOG_DIR/last-thread"))."
+    info "When it's done, run: ${B}$rerun${R}"
+    return 0
+  fi
+
+  [ -n "${PRE_MERGE:-}" ] \
+    && history="Before this run merged $UPSTREAM, $BRANCH was at ${PRE_MERGE:0:10}; \`git reset --hard ${PRE_MERGE:0:10}\` undoes the merge if it comes to that."
+  [ -n "$log" ] && logpart="Full log: $log"$'\n\n'"$(log_excerpt "$log")"
+
+  read -r -d '' prompt <<EOF || true
+\`t3update\` ($SELF) stopped: $what
+
+The repo is $REPO, on branch $BRANCH: my fork of pingdotgg/t3code, updated by merging $UPSTREAM. FORK.md explains the fork. Its own changes are in \`git log $UPSTREAM..$BRANCH\`; the main one is the new-thread home dashboard (search for showHomeDashboard and data-home-hero). $history
+
+What to do: $todo
+
+- Keep upstream's behavior and re-apply the fork's changes on top of it.
+- Check the fix with the narrowest checks that cover it, such as \`vp run typecheck\` or the affected test files. vp is in ~/.local/share/vite-plus/bin.
+- If something also fails on unmodified $UPSTREAM, don't fix it; tell me instead.
+- Don't push, don't run t3update and don't install the app: installing quits T3, which would end this thread.
+- When you're done, tell me to run \`$rerun\` in Ghostty.
+
+$logpart
+EOF
+
+  step "Handing this to an agent in T3"
+  if [ -x "$T3_CLI" ] && out="$("$T3_CLI" thread start --title "$title" "$AGENT_PROJECT" - <<<"$prompt" 2>&1)"; then
+    printf '%s\n%s\n' "$key" "$(tail -n 1 <<<"$out")" >"$LOG_DIR/last-thread"
+    ok "Opened \"$title\" in T3, in the ~/.t3 project"
+    info "When the agent is done, run: ${B}$rerun${R}"
+  else
+    [ -n "${out:-}" ] && printf '%s\n' "$out" | sed 's/^/      /'
+    file="$LOG_DIR/agent-prompt.md"
+    printf '%s\n' "$prompt" >"$file"
+    pbcopy <"$file" 2>/dev/null || true
+    warn "Couldn't reach T3, so no thread was opened. The prompt for an agent is on your clipboard"
+    info "and in $file"
+  fi
 }
 
 # Delete the oldest backups so only the newest $KEEP_BACKUPS remain. Names are dates, so they sort in order.
@@ -121,17 +200,21 @@ Options:
   --build-only    stop after building the DMG
   --rebuild       build even when there's nothing new upstream
   --no-push       don't push to your GitHub fork
+  --no-agent      when the merge, checks or build fail, don't open a T3 thread to fix them
   -y, --yes       accept the default answer to every question
   -h, --help      show this help
 
 Run it from Terminal or Ghostty rather than inside T3: the install step has to quit T3.
 If you run it inside T3, it stops after the build and tells you what to run next.
+
+When the merge conflicts or the checks or build fail, it opens a thread in T3 (in the ~/.t3
+project) that asks an agent to fix it. Run it again once the agent is done.
 EOF
 }
 
 # ---------- args ----------
 
-MODE=all SKIP_CHECKS=0 DEV=ask BUILD_ONLY=0 REBUILD=0 PUSH=1 ASSUME_YES=0
+MODE=all SKIP_CHECKS=0 DEV=ask BUILD_ONLY=0 REBUILD=0 PUSH=1 ASSUME_YES=0 AGENT=1
 for arg in "$@"; do
   case "$arg" in
     install) MODE=install ;;
@@ -141,6 +224,7 @@ for arg in "$@"; do
     --build-only) BUILD_ONLY=1 ;;
     --rebuild) REBUILD=1 ;;
     --no-push) PUSH=0 ;;
+    --no-agent) AGENT=0 ;;
     -y|--yes) ASSUME_YES=1 ;;
     -h|--help) usage; exit 0 ;;
     *) usage; die "Unknown option: $arg" ;;
@@ -167,6 +251,8 @@ merge_and_build() {
     info "Finishing the merge you resolved…"
     git commit --no-edit -q
     ok "Merge committed"
+    # It's already up to date with upstream now, but this merge hasn't been checked or built yet.
+    REBUILD=1
   fi
 
   if [ -n "$(git status --porcelain --untracked-files=no)" ]; then
@@ -199,38 +285,65 @@ merge_and_build() {
 
     step "Merging $UPSTREAM into $BRANCH"
     PRE_MERGE="$(git rev-parse HEAD)"
-    if ! git merge --no-edit -q "$UPSTREAM"; then
-      warn "The merge has conflicts in:"
-      git diff --name-only --diff-filter=U | sed 's/^/      /'
-      cat <<EOF
+    local merge_out conflicts
+    if ! merge_out="$(git merge --no-edit -q "$UPSTREAM" 2>&1)"; then
+      conflicts="$(git diff --name-only --diff-filter=U)"
+      if [ -n "$conflicts" ]; then
+        warn "The merge has conflicts in:"
+        printf '%s\n' "$conflicts" | sed 's/^/      /'
+        cat <<EOF
 
     Keep the official changes and re-apply the dashboard lines
     (search for ${B}showHomeDashboard${R} and ${B}data-home-hero${R}).
     Then ${B}git add${R} the files and run this script again; it finishes the merge.
     Or give up for now with: ${B}git merge --abort${R}
 EOF
+        hand_to_agent "Resolve t3update merge conflicts" \
+          "merging $UPSTREAM into $BRANCH left conflicts in: $(printf '%s' "$conflicts" | paste -sd, - | sed 's/,/, /g')." \
+          "Resolve every conflict and \`git add\` each file. Leave the merge uncommitted: t3update commits it when I run it again." \
+          "t3update"
+      else
+        printf '%s\n' "$merge_out" | sed 's/^/      /'
+        warn "The merge failed without leaving conflicts to resolve."
+        hand_to_agent "Fix failed t3update merge" \
+          "\`git merge --no-edit $UPSTREAM\` failed without leaving conflicts. Its output: $merge_out" \
+          "Find out why and get the merge through. If it says \"could not fetch from promisor remote\", this is a partial clone (blob:none) missing an upstream file: restore any files the failed merge deleted from HEAD, fetch the missing objects, and retry. Run the merge as \`git merge --no-commit --no-ff $UPSTREAM\` and leave it uncommitted (with any conflicts resolved and added): t3update commits it when I run it again." \
+          "t3update"
+      fi
       exit 1
     fi
     ok "Merged (undo with: git reset --hard ${PRE_MERGE:0:10})"
   fi
 
   step "Installing dependencies"
-  vp i
+  local log
+  log="$(new_log deps)"
+  if ! FORCE_COLOR=1 vp i 2>&1 | tee "$log"; then
+    warn "Installing dependencies failed."
+    hand_to_agent "Fix t3update dependency install" \
+      "\`vp i\` (installing dependencies) failed." \
+      "Fix the cause and commit the fix on $BRANCH." \
+      "t3update --rebuild" "$log"
+    exit 1
+  fi
+  rm -f "$log"
   ok "Dependencies installed"
 
   if [ "$SKIP_CHECKS" = 0 ]; then
     step "Running checks (vp run check:changed)"
-    local log
-    log="$(mktemp)"
+    log="$(new_log checks)"
     if FORCE_COLOR=1 vp run check:changed 2>&1 | tee "$log"; then
       ok "Checks passed"
     elif only_known_failure "$log"; then
       ok "Checks passed, apart from the ChatView 'rightPanelOpen' test that also fails upstream"
     else
-      warn "Checks failed."
+      warn "Checks failed. The log is in $log"
       if ! ask "Continue anyway?" n; then
         [ -n "${PRE_MERGE:-}" ] && info "To undo the merge: git reset --hard ${PRE_MERGE:0:10}"
-        rm -f "$log"
+        hand_to_agent "Fix t3update check failures" \
+          "\`vp run check:changed\` failed after merging $UPSTREAM." \
+          "Fix the failures and commit the fix on $BRANCH. The ChatView test \"$KNOWN_FAILURE\" also fails upstream; leave it alone." \
+          "t3update --rebuild" "$log"
         exit 1
       fi
     fi
@@ -251,7 +364,17 @@ EOF
   step "Building the app (this takes a few minutes)"
   local marker
   marker="$(mktemp)"
-  vp run dist:desktop:dmg:arm64
+  log="$(new_log build)"
+  if ! FORCE_COLOR=1 vp run dist:desktop:dmg:arm64 2>&1 | tee "$log"; then
+    rm -f "$marker"
+    warn "The build failed. The log is in $log"
+    hand_to_agent "Fix t3update build failure" \
+      "building the app (\`vp run dist:desktop:dmg:arm64\`) failed." \
+      "Fix the cause and commit the fix on $BRANCH. Don't run the full DMG build yourself unless you need to; it takes several minutes." \
+      "t3update --rebuild" "$log"
+    exit 1
+  fi
+  rm -f "$log"
   DMG="$(find "$REPO/release" -maxdepth 1 -name 'T3-Code-*-arm64.dmg' -newer "$marker" -print 2>/dev/null | head -n1 || true)"
   rm -f "$marker"
   [ -n "$DMG" ] || die "The build finished but no new DMG appeared in release/."
