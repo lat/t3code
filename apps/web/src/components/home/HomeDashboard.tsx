@@ -243,7 +243,7 @@ function PoolChart({
       to={to}
       now={now}
       color={color}
-      seriesLabel={gt("Left", { $context: "remaining share of a usage limit" })}
+      seriesLabel={gt({ context: "remaining share of a usage limit" })`Left`}
       ticks={days}
       formatMoment={formatMoment}
       formatValue={formatPoolPercent}
@@ -312,15 +312,15 @@ function PoolRunwayLine({
     const gap = formatSpan(runway.resetAt - runway.runsOutAt);
     return line(
       "short",
-      gt("Runs out {time} · {gap} early", { time, gap }),
-      gt("On pace to run out {time}, {gap} before the reset", { time, gap }),
+      gt`Runs out ${{ time }} · ${{ gap }} early`,
+      gt`On pace to run out ${{ time }}, ${{ gap }} before the reset`,
     );
   }
   const left = formatPoolPercent(runway.leftAtReset);
   return line(
     "lasts",
-    gt("Lasts to reset · {left} left", { left }),
-    gt("On pace to reach the reset with {left} left", { left }),
+    gt`Lasts to reset · ${{ left }} left`,
+    gt`On pace to reach the reset with ${{ left }} left`,
   );
 }
 
@@ -353,7 +353,7 @@ function PoolCard({
     ? forecastPool({ members: poolForecastMembers(window), usage, now, from, to })
     : null;
   return (
-    <DashboardCard icon={<GaugeIcon />} title={gt("{provider} pool", { provider: label })}>
+    <DashboardCard icon={<GaugeIcon />} title={gt`${{ provider: label }} pool`}>
       {forecast ? (
         <>
           <div className="flex flex-col gap-1">
@@ -363,9 +363,7 @@ function PoolCard({
                   {formatPoolPercent(forecast.remainingPercent)}
                 </span>{" "}
                 <span className="text-sm text-muted-foreground">
-                  {gt("left of {capacity}", {
-                    capacity: formatPoolPercent(forecast.capacityPercent),
-                  })}
+                  {gt`left of ${{ capacity: formatPoolPercent(forecast.capacityPercent) }}`}
                 </span>
               </p>
               {forecast.nextRefill ? (
@@ -419,17 +417,13 @@ function ActivityCard({
 }) {
   const gt = useGT();
   const describe = (cell: { readonly day: string; readonly tokens: number }) =>
-    gt("{day}: {tokens} tokens", { day: labelOfDay(cell.day), tokens: formatTokens(cell.tokens) });
+    gt`${{ day: labelOfDay(cell.day) }}: ${{ tokens: formatTokens(cell.tokens) }} tokens`;
   return (
     <DashboardCard
       icon={<CalendarIcon />}
-      title={gt("Activity")}
+      title={gt`Activity`}
       className={className}
-      aside={
-        grid.totalTokens > 0
-          ? gt("{tokens} tokens", { tokens: formatTokens(grid.totalTokens) })
-          : null
-      }
+      aside={grid.totalTokens > 0 ? gt`${{ tokens: formatTokens(grid.totalTokens) }} tokens` : null}
     >
       {loading ? (
         <Skeleton className="h-36 w-full" />
@@ -507,11 +501,9 @@ function UsageCard({
   return (
     <DashboardCard
       icon={<ChartLineIcon />}
-      title={gt("Usage", { $context: "token usage chart title" })}
+      title={gt({ context: "token usage chart title" })`Usage`}
       className={className}
-      aside={
-        monthTokens > 0 ? gt("{tokens} this month", { tokens: formatTokens(monthTokens) }) : null
-      }
+      aside={monthTokens > 0 ? gt`${{ tokens: formatTokens(monthTokens) }} this month` : null}
     >
       {loading ? (
         <Skeleton className="h-36 w-full" />
@@ -537,7 +529,7 @@ function UsageCard({
                 <Tooltip
                   labelKey="label"
                   variant="frosted-glass"
-                  valueFormatter={(value) => gt("{tokens} tokens", { tokens: formatTokens(value) })}
+                  valueFormatter={(value) => gt`${{ tokens: formatTokens(value) }} tokens`}
                 />
                 {month.providers.map((provider) => (
                   <Area
