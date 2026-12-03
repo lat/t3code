@@ -18,7 +18,7 @@ import { useAtomCommand } from "../../state/use-atom-command";
 import { resolveHour12 } from "../../timestampFormat";
 import { Area } from "../dither-kit/area";
 import { AreaChart } from "../dither-kit/area-chart";
-import type { DitherColor, SeriesColor } from "../dither-kit/palette";
+import type { SeriesColor } from "../dither-kit/palette";
 import { Tooltip } from "../dither-kit/tooltip";
 import { Skeleton } from "../ui/skeleton";
 import { Tooltip as UiTooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
@@ -39,6 +39,8 @@ import {
   type PoolRunway,
   poolForecastMembers,
   primaryPoolWindow,
+  tightestPoolWindow,
+  antigravityQuotaMeters,
 } from "./homeDashboard.logic";
 
 const HOUR_MS = 3_600_000;
@@ -52,21 +54,30 @@ interface PoolEntry {
   readonly driver: string;
   readonly provider: UsageProviderKind;
   readonly label: string;
+  /** Set when the provider meters model families apart: charts the tightest quota. */
+  readonly meters?: (windowId: string, model: string) => boolean;
 }
 
 // Each pool charts in its provider's series color, as in the Usage legend.
 const POOLS: readonly PoolEntry[] = [
   { driver: "codex", provider: "codex", label: "Codex" },
   { driver: "claudeAgent", provider: "claude", label: "Claude" },
+  {
+    driver: "antigravity",
+    provider: "antigravity",
+    label: "Antigravity",
+    meters: antigravityQuotaMeters,
+  },
 ];
 
-const SERIES_COLOR: Record<UsageProviderKind, DitherColor> = {
+const SERIES_COLOR: Record<UsageProviderKind, SeriesColor> = {
   codex: "white",
   claude: "coral",
   grok: "grey",
   cursor: "grey",
   opencode: "blue",
-  antigravity: "purple",
+  // Google blue, #4285F4.
+  antigravity: [66, 133, 244],
   pi: "green",
   muse: "blue",
 };
@@ -331,10 +342,12 @@ function PoolCard({
   provider,
   now,
   color,
+  meters,
   formatMoment,
 }: {
   readonly label: string;
   readonly color: SeriesColor;
+  readonly meters: PoolEntry["meters"];
   readonly pool: ReturnType<typeof collectLimitPools>[number] | undefined;
   readonly daily: readonly DailyTotals[];
   readonly provider: UsageProviderKind;
@@ -342,10 +355,22 @@ function PoolCard({
   readonly formatMoment: (at: number) => string;
 }) {
   const gt = useGT();
-  const window = pool ? primaryPoolWindow(pool) : null;
+  const window = pool ? (meters ? tightestPoolWindow(pool) : primaryPoolWindow(pool)) : null;
+  // Which quota is charted, when the card picks one of several ("Gemini Models" → "Gemini").
+  const windowName =
+    meters && window ? window.label.split(" · ")[0]!.replace(/\s+models$/i, "") : null;
   const usage: readonly DayTokens[] = daily.map((entry) => ({
     day: entry.day,
-    tokens: entry.byProvider.get(provider)?.totalTokens ?? 0,
+    tokens:
+      meters && window
+        ? [...entry.byModel.values()].reduce(
+            (sum, model) =>
+              model.provider === provider && meters(window.id, model.model)
+                ? sum + model.totalTokens
+                : sum,
+            0,
+          )
+        : (entry.byProvider.get(provider)?.totalTokens ?? 0),
   }));
   const from = now - POOL_HISTORY_MS;
   const to = now + POOL_FORECAST_MS;
@@ -364,6 +389,7 @@ function PoolCard({
                 </span>{" "}
                 <span className="text-sm text-muted-foreground">
                   {gt`left of ${{ capacity: formatPoolPercent(forecast.capacityPercent) }}`}
+                  {windowName ? ` · ${windowName}` : null}
                 </span>
               </p>
               {forecast.nextRefill ? (
@@ -616,8 +642,8 @@ export function HomeDashboard() {
   const loading = isPending && merged.daily.length === 0;
 
   return (
-    // Pools first. Two columns: pools, then activity and month usage full width.
-    // Three columns: pools and activity, then month usage full width.
+    // Pools first. Two columns: pools and activity, then month usage full width.
+    // Three columns: the three pools, then activity beside month usage.
     <div className="@container">
       <div data-home-dashboard className="grid grid-cols-1 gap-3 @lg:grid-cols-2 @2xl:grid-cols-3">
         {POOLS.map((entry) => (
@@ -629,6 +655,7 @@ export function HomeDashboard() {
             provider={entry.provider}
             now={now}
             color={SERIES_COLOR[entry.provider]}
+            meters={entry.meters}
             formatMoment={formatMoment}
           />
         ))}
@@ -639,12 +666,11 @@ export function HomeDashboard() {
             ACTIVITY_WEEKS,
           )}
           loading={loading}
-          className="@lg:col-span-2 @2xl:col-span-1"
         />
         <UsageCard
           month={buildMonthUsage(merged.daily, today)}
           loading={loading}
-          className="@lg:col-span-2 @2xl:col-span-3"
+          className="@lg:col-span-2"
         />
       </div>
     </div>

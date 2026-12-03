@@ -239,6 +239,31 @@ export function primaryPoolWindow(pool: LimitPool): LimitPoolWindow | null {
   );
 }
 
+/** Of the windows like the primary one, the one closest to running out. */
+export function tightestPoolWindow(pool: LimitPool): LimitPoolWindow | null {
+  const primary = primaryPoolWindow(pool);
+  if (!primary) return null;
+  return pool.windows
+    .filter((window) => window.kind === primary.kind)
+    .reduce(
+      (tightest, window) => (window.usedPercent > tightest.usedPercent ? window : tightest),
+      primary,
+    );
+}
+
+/**
+ * Whether a model's tokens spend an Antigravity quota. `agy usage` meters Gemini ("gemini-")
+ * and Claude/GPT ("3p-") models apart; a model of neither family may spend either.
+ */
+export function antigravityQuotaMeters(windowId: string, model: string): boolean {
+  // A hub can prefix model ids, such as "ag/gemini-3.1-pro".
+  const base = model.slice(model.lastIndexOf("/") + 1);
+  const family = base.match(/^(gemini|claude|gpt)/)?.[1];
+  const quota = windowId.match(/^(gemini|3p)-/)?.[1];
+  if (family === undefined || quota === undefined) return true;
+  return (quota === "gemini") === (family === "gemini");
+}
+
 export interface ActivityCell {
   readonly day: string;
   readonly tokens: number;

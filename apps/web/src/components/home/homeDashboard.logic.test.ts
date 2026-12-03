@@ -1,12 +1,16 @@
 import { describe, expect, it } from "vite-plus/test";
 
+import type { LimitPool, LimitPoolWindow } from "@t3tools/shared/usageLimits";
+
 import {
   addDays,
+  antigravityQuotaMeters,
   buildActivityGrid,
   dayStart,
   forecastPool,
   formatSpan,
   localDay,
+  tightestPoolWindow,
   tokensBetween,
 } from "./homeDashboard.logic";
 
@@ -151,5 +155,43 @@ describe("formatSpan", () => {
     [3 * DAY, "3d"],
   ])("formats %d ms as %s", (ms, expected) => {
     expect(formatSpan(ms)).toBe(expected);
+  });
+});
+
+describe("tightestPoolWindow", () => {
+  const window = (id: string, kind: LimitPoolWindow["kind"], usedPercent: number) =>
+    ({ id, kind, usedPercent }) as LimitPoolWindow;
+  const pool = (windows: LimitPoolWindow[]) => ({ windows }) as unknown as LimitPool;
+
+  it("picks the most-used window of the primary kind", () => {
+    expect(
+      tightestPoolWindow(
+        pool([
+          window("gemini-weekly", "weekly", 40),
+          window("3p-weekly", "weekly", 70),
+          window("gemini-5h", "session", 100),
+        ]),
+      )?.id,
+    ).toBe("3p-weekly");
+  });
+
+  it("falls back to session windows when no weekly one is reported", () => {
+    expect(
+      tightestPoolWindow(pool([window("gemini-5h", "session", 10), window("3p-5h", "session", 30)]))
+        ?.id,
+    ).toBe("3p-5h");
+  });
+});
+
+describe("antigravityQuotaMeters", () => {
+  it.each([
+    ["gemini-weekly", "gemini-3.1-pro", true],
+    ["gemini-weekly", "claude-sonnet-4-6", false],
+    ["3p-weekly", "claude-sonnet-4-6", true],
+    ["3p-5h", "gpt-oss-120b", true],
+    ["3p-5h", "ag/gemini-3-flash", false],
+    ["3p-5h", "fast", true],
+  ])("%s meters %s: %s", (windowId, model, expected) => {
+    expect(antigravityQuotaMeters(windowId, model)).toBe(expected);
   });
 });
