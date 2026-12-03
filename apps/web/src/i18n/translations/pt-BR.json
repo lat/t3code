@@ -8287,6 +8287,8 @@
     ". Revise o canal de atualização em Configurações para concluir a troca."
   ],
   "da7dbb06eb0521bc": "Atualizado",
+  "1d45e88138b4a837": "Atualização pronta para baixar",
+  "f44a122983fb1952": "Atualização pronta para instalar",
   "3ac5c5f3a546423a": [
     "Instalar a atualização ",
     ["version"],
@@ -12451,6 +12453,17 @@
   "73460b081a77d783": ["On pace to run out ", ["time"], ", ", ["gap"], " before the reset"],
   "aed6283ed000c9ce": ["Lasts to reset · ", ["left"], " left"],
   "a1c6abac4ecdaea7": ["On pace to reach the reset with ", ["left"], " left"],
+  "580a98fd4ac09c47": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Unused · ", ["count"], " reset saved"],
+        "other": ["Unused · ", ["count"], " resets saved"]
+      }
+    ]
+  ],
+  "83a1ffc88c0458dd": "Unused",
   "7d65e75a57c73f0f": [["provider"], " pool"],
   "e6bd1ab4bd9dc153": ["left of ", ["capacity"]],
   "7739af6e7ed34319": [["day"], ": ", ["tokens"], " tokens"],
@@ -18570,6 +18583,7 @@
   "75824e151ce4baeb": "Fonte do prompt",
   "116978c1acb7c03c": "Fonte do código",
   "4cd47a014ad813a1": "Fonte do terminal",
+  "00a02d9f361fedee": "Suavização de fonte",
   "0379c50b189c248a": "Viewport do navegador",
   "16e9aabb21d65288": "Zoom do navegador",
   "f8117eec5bb99dd1": "Aparência do navegador",
@@ -18646,6 +18660,7 @@
   "d5110e041bd41b25": "Opções de adiamento",
   "ce4c1599719b5fd0": "Quebra de linha",
   "50ae4184e50fc9f0": "Contexto do editor de mensagens",
+  "5b0e2687bc15a535": "Linhas de thread da barra lateral",
   "7ab7e47220db2448": "Estado padrão dos arquivos no diff",
   "705185649eb930eb": "Alterações de espaço em branco no diff",
   "462923364881e9ec": "Abrir os painéis de pull requests e alterações proativamente",
@@ -20219,7 +20234,6 @@
   "5d3d77350b09e739": "Tamanho da fonte do terminal",
   "c5523964c6410c74": "Usa uma suavização de texto em tons de cinza mais fina em vez da padrão do macOS.",
   "72459557623bb3a4": "Redefinir a suavização de fontes para o padrão",
-  "00a02d9f361fedee": "Suavização de fonte",
   "59fc7da969abeb76": "Quebra linhas longas em blocos de código, diffs e pré-visualizações de arquivos por padrão.",
   "2f235e2cee4e0fa0": "Redefinir a quebra de linha para o padrão",
   "dd67785d7253cec3": "Quebrar linhas no código, nos diffs e nas pré-visualizações de arquivos por padrão",
@@ -20620,7 +20634,6 @@
   "a85e5014889a9732": "largo largura total coluna layout mensagens editor de mensagens monitor",
   "43641551d79f7e37": "largo largura total em linha página renderizar gráfico painel artefato centralizado",
   "817c75fd131771b6": "personalizar mostrar ocultar painel cartão ambiente editor scripts branch pull request git alterações servidores automações linhagem uso limites 5 horas semanal cota tokens janela de contexto",
-  "5b0e2687bc15a535": "Linhas de thread da barra lateral",
   "b5c67211f1634ede": "personalizar layout barra lateral thread linha cartão branch worktree ambiente máquina projeto pull request issues terminais agentes ocultar mover",
   "a9c3ac6e1ee4a822": "esforço de raciocínio pensamento barras gráfico palavra rótulo nível editor de mensagens",
   "d588ba32a73e7116": "latex tex katex equações fórmulas markdown",
@@ -21184,6 +21197,18 @@
     ]
   ],
   "14eb31f3eb6dda11": "Atualizar",
+  "c8bac68c57d8335f": [
+    "Servidores para",
+    " ",
+    {
+      "t": "span",
+      "i": 1,
+      "c": {
+        "i": 2,
+        "v": "v"
+      }
+    }
+  ],
   "3d9a2f6b9c114039": "Provedores",
   "f4baf8deafbb227d": "Ignorado",
   "f938bb483eb3d189": "reinicia por último",
@@ -21819,8 +21844,8 @@
   "4d5b104acfa26dae": "Abrir como thread completa",
   "e9fa2a9e07bc739a": "Abrir na própria página",
   "8d190462c2dd9550": "Fechar o painel",
-  "c39d3d15fe08b066": "Esta execução não o lista mais.",
   "cfb5a6c51e948b3f": "Este link não diz de qual execução isto vem.",
+  "c39d3d15fe08b066": "Esta execução não o lista mais.",
   "115c69de3202f664": "Abrir",
   "a7cada74ffde72c4": [
     [
@@ -22270,38 +22295,5 @@
   "8a7fde7c3ead39fc": "Guia de revisão pronto",
   "6d7f7e9d1c304fbf": "O guia de revisão falhou",
   "3c0251c48f1b09b1": "Abrir guia",
-  "f105ebba00bd4f07": "Não foi possível iniciar um guia de revisão",
-  "4cf9f622f256004d": "Pasta de trabalho ausente",
-  "fcd156036dc2d6e9": "Não foi possível alterar o espaço de trabalho.",
-  "a4c53bf5d0a7ed47": "Pasta do projeto atualizada",
-  "89b07083f1587c13": "Espaço de trabalho da conversa atualizado",
-  "e7bd97e7e42f893c": "Escolher uma pasta de trabalho",
-  "39db243430e8a76e": "Usar pasta",
-  "58dcadb35e8e5fce": "Escolha uma pasta na máquina da conversa.",
-  "37217296b2d03faf": "Mover para projeto…",
-  "16a8dea865f34121": "Projeto de destino",
-  "0ee67c40e79362f8": "Pasta de trabalho ausente",
-  "32cfc1bf9dd250a7": "Alterar pasta do projeto",
-  "23e7449cfd05fb45": "Escolher pasta",
-  "9f7c800f44d9f94c": "Continuar sem projeto",
-  "8c9cb890056dbc1b": "Mover conversa para projeto",
-  "2df76011417604dd": "Esta conversa continuará em uma pasta vazia. O histórico permanece aqui.",
-  "9ed416604a3e6a5f": "O histórico da conversa é mantido. Os arquivos ficam na pasta atual.",
-  "6837963e9a802a65": "Pasta atual",
-  "cf13d3cec58613fb": "Nenhum projeto",
-  "dbdefddd97dbdbac": "Mover thread",
-  "1d45e88138b4a837": "Atualização pronta para baixar",
-  "f44a122983fb1952": "Atualização pronta para instalar",
-  "c8bac68c57d8335f": [
-    "Servidores para",
-    " ",
-    {
-      "t": "span",
-      "i": 1,
-      "c": {
-        "i": 2,
-        "v": "v"
-      }
-    }
-  ]
+  "f105ebba00bd4f07": "Não foi possível iniciar um guia de revisão"
 }

@@ -5,7 +5,7 @@ import { formatTokens, makeWindow } from "@t3tools/shared/usageFormat";
 import type { DailyTotals } from "@t3tools/shared/usageMerge";
 import { collectLimitAccounts, collectLimitPools } from "@t3tools/shared/usageLimits";
 import { scaleLinear } from "d3-scale";
-import { T, useGT } from "gt-react";
+import { T, part, plural, useGT } from "gt-react";
 import { CalendarIcon, ChartLineIcon, GaugeIcon } from "lucide-react";
 import { type ReactNode, useEffect, useEffectEvent, useState } from "react";
 
@@ -335,6 +335,28 @@ function PoolRunwayLine({
   );
 }
 
+/** An untouched pool has nothing to forecast: say so, with any banked reset credits. */
+function PoolIdleLine({ pool }: { readonly pool: ReturnType<typeof collectLimitPools>[number] }) {
+  const gt = useGT();
+  const credits = pool.accounts.reduce(
+    (sum, account) => sum + (account.limits.resetCredits?.availableCount ?? 0),
+    0,
+  );
+  return (
+    <p data-pool-idle className="min-w-0 truncate text-xs text-muted-foreground">
+      {credits > 0
+        ? gt`${plural(
+            { count: credits },
+            {
+              one: part`Unused · ${{ count: credits }} reset saved`,
+              other: part`Unused · ${{ count: credits }} resets saved`,
+            },
+          )}`
+        : gt`Unused`}
+    </p>
+  );
+}
+
 function PoolCard({
   label,
   pool,
@@ -403,6 +425,8 @@ function PoolCard({
             </div>
             {forecast.runway ? (
               <PoolRunwayLine runway={forecast.runway} now={now} formatMoment={formatMoment} />
+            ) : window && window.usedPercent <= 0 && pool ? (
+              <PoolIdleLine pool={pool} />
             ) : null}
           </div>
           <div className="mt-auto pt-3">
