@@ -1,35 +1,32 @@
 #!/usr/bin/env bash
-# Update this fork: merge official T3 Code, test, build, back up, install, push.
-# Automates FORK.md. Run `scripts/update-fork.sh --help` for options.
+# Update this fork's frontend to match the installed T3 Code (Nightly): merge the release tag for
+# the installed version, install dependencies, typecheck, build apps/web, push.
+# The Nightly loads apps/web/dist as a custom frontend (docs/user/custom-frontends.md) and reloads
+# when the build lands, so nothing gets installed. Run `scripts/update-fork.sh --help` for options.
 
 # Everything sits in one { } block so bash reads the whole file before running any of it.
-# Otherwise a git switch or merge that rewrites this file mid-run could break the run.
+# Otherwise a merge that rewrites this file mid-run could break the run.
 {
 set -euo pipefail
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 BRANCH="ui/home-dashboard"
-UPSTREAM="upstream/main"
-APP_NAME="T3 Code (Beta)"
+APP_NAME="T3 Code (Nightly)"
 APP_PATH="/Applications/$APP_NAME.app"
-NIGHTLY_NAME="T3 Code (Nightly)"
-USERDATA="$HOME/.t3/userdata"
-DEV_HOME="$REPO/.t3"
-BACKUPS="$HOME/.t3-backups"
-KEEP_BACKUPS=2   # after a successful install, older backups beyond this many are deleted
-# A browser test that also fails on unmodified upstream. If it's the only failure, the checks count as passed.
-KNOWN_FAILURE="a shortcut conditioned on rightPanelOpen"
-SERVICE_LABEL="com.t3tools.t3code.service"
-SERVICE_PLIST="$HOME/Library/LaunchAgents/$SERVICE_LABEL.plist"
+OLD_APP_NAME="T3 Code (Beta)"
+DIST="$REPO/apps/web/dist"
+# The upstream commit that added View → Use Custom Frontend (#51214). Older apps can't load the fork.
+CUSTOM_FRONTEND_COMMIT="7198bdf27e"
+# Files the old DMG build regenerated. Local changes to them are thrown away before merging.
+GENERATED_FILES=("apps/desktop/src/preview/AnnotationStyles.generated.ts")
 SELF="$REPO/scripts/update-fork.sh"
 T3_CLI="$HOME/.t3/bin/t3"
-# When the merge, checks or build fail, a thread in this T3 project asks an agent to fix it.
+# When the merge, typecheck or build fail, a thread in this T3 project asks an agent to fix it.
 AGENT_PROJECT="$HOME/.t3"
 # Logs of failed steps. Inside .git so they're never committed.
 LOG_DIR="$REPO/.git/t3update"
 
 export PATH="$HOME/.local/share/vite-plus/bin:$PATH"
-[ -f "$HOME/.cargo/env" ] && . "$HOME/.cargo/env"
 
 # ---------- helpers ----------
 
@@ -45,40 +42,11 @@ ok()   { printf '    %s✓ %s%s\n' "$GRN" "$*" "$R"; }
 warn() { printf '    %s! %s%s\n' "$YLW" "$*" "$R"; }
 die()  { printf '\n%s✗ %s%s\n' "$RED$B" "$*" "$R" >&2; exit 1; }
 
-# ask "Question" y|n  -> returns 0 for yes. Uses the default when there is no terminal.
-ask() {
-  local prompt="$1" def="$2" hint reply
-  [ "$def" = y ] && hint="[Y/n]" || hint="[y/N]"
-  if [ "$ASSUME_YES" = 1 ]; then reply="$def"
-  elif [ -r /dev/tty ]; then read -r -p "    $prompt $hint " reply </dev/tty || reply=""
-  else reply=""
-  fi
-  reply="$(printf '%s' "${reply:-$def}" | tr '[:upper:]' '[:lower:]')"
-  [ "$reply" = y ] || [ "$reply" = yes ]
-}
-
 # Captures ps first so the matcher's own command line can't match itself.
 app_running() {
   local procs
   procs="$(ps -axo command=)"
   grep -qF "/$1.app/Contents/MacOS/" <<<"$procs"
-}
-service_loaded() { launchctl print "gui/$(id -u)/$SERVICE_LABEL" >/dev/null 2>&1; }
-
-# True when the check:changed log in $1 failed only because of $KNOWN_FAILURE:
-# one failed step, one failed test, no timeouts or unhandled errors, and that test is the known one.
-only_known_failure() {
-  local text summary failed_steps failed_tests
-  text="$(plain_log "$1")"
-  summary="$(sed -n '/check:changed summary/,$p' <<<"$text")"
-  [ -n "$summary" ] || return 1
-  grep -q 'TIMEOUT' <<<"$summary" && return 1
-  failed_steps="$(grep -cE '^ +FAIL ' <<<"$summary" || true)"
-  [ "$failed_steps" = 1 ] || return 1
-  failed_tests="$(grep -oE 'Tests +[0-9]+ failed' <<<"$text" | grep -oE '[0-9]+' | awk '{s += $1} END {print s + 0}')"
-  [ "$failed_tests" = 1 ] || return 1
-  grep -qE '^ *Errors +[0-9]+ error' <<<"$text" && return 1
-  grep -qF "$KNOWN_FAILURE" <<<"$text"
 }
 
 # Prints the log file $1 without color codes.
@@ -113,7 +81,7 @@ hand_to_agent() {
   [ "$AGENT" = 1 ] || return 0
 
   mkdir -p "$LOG_DIR"
-  key="$title $(git rev-parse HEAD) $(git rev-parse -q --verify "$UPSTREAM" || true)"
+  key="$title $(git rev-parse HEAD) $TAG"
   if [ -f "$LOG_DIR/last-thread" ] && [ "$(sed -n 1p "$LOG_DIR/last-thread")" = "$key" ]; then
     info "A T3 thread for this failure is already open (thread $(sed -n 2p "$LOG_DIR/last-thread"))."
     info "When it's done, run: ${B}$rerun${R}"
@@ -121,21 +89,21 @@ hand_to_agent() {
   fi
 
   [ -n "${PRE_MERGE:-}" ] \
-    && history="Before this run merged $UPSTREAM, $BRANCH was at ${PRE_MERGE:0:10}; \`git reset --hard ${PRE_MERGE:0:10}\` undoes the merge if it comes to that."
+    && history="Before this run merged $TAG, $BRANCH was at ${PRE_MERGE:0:10}; \`git reset --hard ${PRE_MERGE:0:10}\` undoes the merge if it comes to that."
   [ -n "$log" ] && logpart="Full log: $log"$'\n\n'"$(log_excerpt "$log")"
 
   read -r -d '' prompt <<EOF || true
 \`t3update\` ($SELF) stopped: $what
 
-The repo is $REPO, on branch $BRANCH: my fork of pingdotgg/t3code, updated by merging $UPSTREAM. FORK.md explains the fork. Its own changes are in \`git log $UPSTREAM..$BRANCH\`; the main one is the new-thread home dashboard (search for showHomeDashboard and data-home-hero). $history
+The repo is $REPO, on branch $BRANCH: my fork of pingdotgg/t3code. Only its web frontend is used: the installed $APP_NAME ($APP_VERSION) loads $DIST as a custom frontend (docs/user/custom-frontends.md), so the fork is kept on the release tag for that version, $TAG. FORK.md explains the fork. Its own changes are in \`git log $TAG..$BRANCH\`; the main one is the new-thread home dashboard (search for showHomeDashboard and data-home-hero). $history
 
 What to do: $todo
 
 - Keep upstream's behavior and re-apply the fork's changes on top of it.
 - Check the fix with the narrowest checks that cover it, such as \`vp run typecheck\` or the affected test files. vp is in ~/.local/share/vite-plus/bin.
-- If something also fails on unmodified $UPSTREAM, don't fix it; tell me instead.
-- Don't push, don't run t3update and don't install the app: installing quits T3, which would end this thread.
-- When you're done, tell me to run \`$rerun\` in Ghostty.
+- If something also fails on unmodified $TAG, don't fix it; tell me instead.
+- Don't push and don't run t3update.
+- When you're done, tell me to run \`$rerun\`.
 
 $logpart
 EOF
@@ -155,244 +123,70 @@ EOF
   fi
 }
 
-# Delete the oldest backups so only the newest $KEEP_BACKUPS remain. Names are dates, so they sort in order.
-prune_backups() {
-  local all count d size
-  all="$(ls -1d "$BACKUPS"/20[0-9][0-9]-[0-9][0-9]-[0-9][0-9]* 2>/dev/null | sort || true)"
-  count="$(grep -c . <<<"$all" || true)"
-  [ "$count" -gt "$KEEP_BACKUPS" ] || return 0
-  head -n "$((count - KEEP_BACKUPS))" <<<"$all" | while read -r d; do
-    size="$(du -sh "$d" | awk '{print $1}')"
-    rm -rf "$d"
-    ok "Deleted the oldest backup, $(basename "$d") ($size)"
-  done
-}
-
-# PIDs of processes holding the T3 database or its ownership lock (server-owner.sqlite).
-db_holders() {
-  lsof -t "$USERDATA/server-owner.sqlite" "$USERDATA/statev2.sqlite" 2>/dev/null | sort -u || true
-}
-
-# True when this script runs inside T3 itself (its terminal or an agent), where quitting T3 would kill us.
-inside_t3() {
-  local pid=$$ cmd
-  while [ -n "$pid" ] && [ "$pid" -gt 1 ]; do
-    cmd="$(ps -o command= -p "$pid" 2>/dev/null || true)"
-    case "$cmd" in
-      *"T3 Code ("*".app/"*|*"/.t3/runtime/versions/"*) return 0 ;;
-    esac
-    pid="$(ps -o ppid= -p "$pid" 2>/dev/null | tr -d ' ')"
-  done
-  return 1
+# Runs a command with its output logged. On failure, hands the log to an agent and exits.
+#   run_logged <log name> <title> <what happened> <what to do> -- command...
+run_logged() {
+  local name="$1" title="$2" what="$3" todo="$4" log
+  shift 5
+  log="$(new_log "$name")"
+  if ! FORCE_COLOR=1 "$@" 2>&1 | tee "$log"; then
+    warn "That failed. The log is in $log"
+    [ -n "${PRE_MERGE:-}" ] && info "To undo the merge: git reset --hard ${PRE_MERGE:0:10}"
+    hand_to_agent "$title" "$what" "$todo" "t3update --rebuild" "$log"
+    exit 1
+  fi
+  rm -f "$log"
 }
 
 usage() {
   cat <<EOF
-${B}update-fork.sh${R} — update your T3 Code fork ($BRANCH)
+${B}t3update${R} (scripts/update-fork.sh): bring your T3 Code fork ($BRANCH) up to the
+version of the installed $APP_NAME and rebuild its frontend in apps/web/dist.
 
-  ${B}scripts/update-fork.sh${R}            merge upstream, check, build, then install and push
-  ${B}scripts/update-fork.sh install${R}    only back up, install the newest built DMG, and push
+  1. Reads the version from About T3 Code and merges its release tag (v<version>).
+  2. Installs dependencies and runs the typecheck.
+  3. Builds apps/web. The open T3 window reloads by itself when the build lands.
+  4. Pushes $BRANCH to your GitHub fork.
 
 Options:
-  --skip-checks   don't run 'vp run check:changed'
-  --dev           try the build in a dev window (against a copy of your data) before building
-  --skip-dev      don't ask about the dev window
-  --build-only    stop after building the DMG
-  --rebuild       build even when there's nothing new upstream
+  --version <v>   use this version instead of the installed app's (e.g. 0.1.16-nightly.20261209.5954)
+  --rebuild       typecheck and build even when there's nothing new to merge
+  --skip-checks   don't run the typecheck
   --no-push       don't push to your GitHub fork
-  --no-agent      when the merge, checks or build fail, don't open a T3 thread to fix them
-  -y, --yes       accept the default answer to every question
+  --no-agent      when the merge, typecheck or build fail, don't open a T3 thread to fix them
   -h, --help      show this help
 
-Run it from Terminal or Ghostty rather than inside T3: the install step has to quit T3.
-If you run it inside T3, it stops after the build and tells you what to run next.
-
-When the merge conflicts or the checks or build fail, it opens a thread in T3 (in the ~/.t3
-project) that asks an agent to fix it. Run it again once the agent is done.
+It's safe to run inside T3: nothing quits or reinstalls the app.
 EOF
 }
 
 # ---------- args ----------
 
-MODE=all SKIP_CHECKS=0 DEV=ask BUILD_ONLY=0 REBUILD=0 PUSH=1 ASSUME_YES=0 AGENT=1
-for arg in "$@"; do
-  case "$arg" in
-    install) MODE=install ;;
-    --skip-checks) SKIP_CHECKS=1 ;;
-    --dev) DEV=yes ;;
-    --skip-dev) DEV=no ;;
-    --build-only) BUILD_ONLY=1 ;;
+REBUILD=0 SKIP_CHECKS=0 PUSH=1 AGENT=1 APP_VERSION="" TAG="" PRE_MERGE=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --version) [ $# -ge 2 ] || die "--version needs a value."; APP_VERSION="${2#v}"; shift ;;
+    --version=*) APP_VERSION="${1#--version=}"; APP_VERSION="${APP_VERSION#v}" ;;
     --rebuild) REBUILD=1 ;;
+    --skip-checks) SKIP_CHECKS=1 ;;
     --no-push) PUSH=0 ;;
     --no-agent) AGENT=0 ;;
-    -y|--yes) ASSUME_YES=1 ;;
     -h|--help) usage; exit 0 ;;
-    *) usage; die "Unknown option: $arg" ;;
+    install|--build-only|--dev|--skip-dev|-y|--yes)
+      die "'$1' belonged to the old DMG flow. t3update no longer builds or installs the app; see FORK.md." ;;
+    *) usage; die "Unknown option: $1" ;;
   esac
+  shift
 done
 
 cd "$REPO"
-for cmd in git gh vp hdiutil ditto; do
+for cmd in git gh vp; do
   command -v "$cmd" >/dev/null 2>&1 || die "'$cmd' isn't installed or isn't on PATH."
 done
 
-# ---------- phase 1: merge, check, build ----------
-
-merge_and_build() {
-  step "Checking the repository"
-
-  # Pick up where a conflicted merge left off.
-  if git rev-parse -q --verify MERGE_HEAD >/dev/null; then
-    if [ -n "$(git diff --name-only --diff-filter=U)" ]; then
-      warn "A merge is still in progress with unresolved conflicts:"
-      git diff --name-only --diff-filter=U | sed 's/^/      /'
-      die "Resolve them (or run 'git merge --abort'), then run this script again."
-    fi
-    info "Finishing the merge you resolved…"
-    git commit --no-edit -q
-    ok "Merge committed"
-    # It's already up to date with upstream now, but this merge hasn't been checked or built yet.
-    REBUILD=1
-  fi
-
-  if [ -n "$(git status --porcelain --untracked-files=no)" ]; then
-    git status --short --untracked-files=no | sed 's/^/      /'
-    die "You have uncommitted changes. Commit or stash them first."
-  fi
-
-  local current
-  current="$(git branch --show-current)"
-  if [ "$current" != "$BRANCH" ]; then
-    info "Switching from '$current' to '$BRANCH'"
-    git switch -q "$BRANCH"
-  fi
-  ok "On $BRANCH, working tree clean"
-
-  step "Fetching official changes"
-  git fetch -q upstream
-  local behind
-  behind="$(git rev-list --count "HEAD..$UPSTREAM")"
-  if [ "$behind" = 0 ]; then
-    ok "Already up to date with $UPSTREAM"
-    if [ "$REBUILD" = 0 ] && ! ask "Nothing new upstream. Build and install anyway?" n; then
-      push_fork
-      exit 0
-    fi
-  else
-    info "$behind new commits upstream. Latest:"
-    git log --format="      ${DIM}%h${R} %s" -n 12 "HEAD..$UPSTREAM"
-    [ "$behind" -gt 12 ] && info "${DIM}…and $((behind - 12)) more${R}"
-
-    step "Merging $UPSTREAM into $BRANCH"
-    PRE_MERGE="$(git rev-parse HEAD)"
-    local merge_out conflicts
-    if ! merge_out="$(git merge --no-edit -q "$UPSTREAM" 2>&1)"; then
-      conflicts="$(git diff --name-only --diff-filter=U)"
-      if [ -n "$conflicts" ]; then
-        warn "The merge has conflicts in:"
-        printf '%s\n' "$conflicts" | sed 's/^/      /'
-        cat <<EOF
-
-    Keep the official changes and re-apply the dashboard lines
-    (search for ${B}showHomeDashboard${R} and ${B}data-home-hero${R}).
-    Then ${B}git add${R} the files and run this script again; it finishes the merge.
-    Or give up for now with: ${B}git merge --abort${R}
-EOF
-        hand_to_agent "Resolve t3update merge conflicts" \
-          "merging $UPSTREAM into $BRANCH left conflicts in: $(printf '%s' "$conflicts" | paste -sd, - | sed 's/,/, /g')." \
-          "Resolve every conflict and \`git add\` each file. Leave the merge uncommitted: t3update commits it when I run it again." \
-          "t3update"
-      else
-        printf '%s\n' "$merge_out" | sed 's/^/      /'
-        warn "The merge failed without leaving conflicts to resolve."
-        hand_to_agent "Fix failed t3update merge" \
-          "\`git merge --no-edit $UPSTREAM\` failed without leaving conflicts. Its output: $merge_out" \
-          "Find out why and get the merge through. If it says \"could not fetch from promisor remote\", this is a partial clone (blob:none) missing an upstream file: restore any files the failed merge deleted from HEAD, fetch the missing objects, and retry. Run the merge as \`git merge --no-commit --no-ff $UPSTREAM\` and leave it uncommitted (with any conflicts resolved and added): t3update commits it when I run it again." \
-          "t3update"
-      fi
-      exit 1
-    fi
-    ok "Merged (undo with: git reset --hard ${PRE_MERGE:0:10})"
-  fi
-
-  step "Installing dependencies"
-  local log
-  log="$(new_log deps)"
-  if ! FORCE_COLOR=1 vp i 2>&1 | tee "$log"; then
-    warn "Installing dependencies failed."
-    hand_to_agent "Fix t3update dependency install" \
-      "\`vp i\` (installing dependencies) failed." \
-      "Fix the cause and commit the fix on $BRANCH." \
-      "t3update --rebuild" "$log"
-    exit 1
-  fi
-  rm -f "$log"
-  ok "Dependencies installed"
-
-  if [ "$SKIP_CHECKS" = 0 ]; then
-    step "Running checks (vp run check:changed)"
-    log="$(new_log checks)"
-    if FORCE_COLOR=1 vp run check:changed 2>&1 | tee "$log"; then
-      ok "Checks passed"
-    elif only_known_failure "$log"; then
-      ok "Checks passed, apart from the ChatView 'rightPanelOpen' test that also fails upstream"
-    else
-      warn "Checks failed. The log is in $log"
-      if ! ask "Continue anyway?" n; then
-        [ -n "${PRE_MERGE:-}" ] && info "To undo the merge: git reset --hard ${PRE_MERGE:0:10}"
-        hand_to_agent "Fix t3update check failures" \
-          "\`vp run check:changed\` failed after merging $UPSTREAM." \
-          "Fix the failures and commit the fix on $BRANCH. The ChatView test \"$KNOWN_FAILURE\" also fails upstream; leave it alone." \
-          "t3update --rebuild" "$log"
-        exit 1
-      fi
-    fi
-    rm -f "$log"
-  fi
-
-  if [ "$DEV" = yes ] || { [ "$DEV" = ask ] && ask "Try it in a dev window first (uses a copy of your data)?" n; }; then
-    step "Starting a dev build against $DEV_HOME"
-    vp run migrate-dev-db --base-dir "$DEV_HOME"
-    info "Open a new thread and check the dashboard. Press ${B}Ctrl-C${R} when done to continue."
-    trap ':' INT
-    vp run dev --home-dir "$DEV_HOME" || true
-    trap - INT
-    echo
-    ask "Did everything look right? Continue to build?" y || exit 1
-  fi
-
-  step "Building the app (this takes a few minutes)"
-  local marker
-  marker="$(mktemp)"
-  log="$(new_log build)"
-  if ! FORCE_COLOR=1 vp run dist:desktop:dmg:arm64 2>&1 | tee "$log"; then
-    rm -f "$marker"
-    warn "The build failed. The log is in $log"
-    hand_to_agent "Fix t3update build failure" \
-      "building the app (\`vp run dist:desktop:dmg:arm64\`) failed." \
-      "Fix the cause and commit the fix on $BRANCH. Don't run the full DMG build yourself unless you need to; it takes several minutes." \
-      "t3update --rebuild" "$log"
-    exit 1
-  fi
-  rm -f "$log"
-  DMG="$(find "$REPO/release" -maxdepth 1 -name 'T3-Code-*-arm64.dmg' -newer "$marker" -print 2>/dev/null | head -n1 || true)"
-  rm -f "$marker"
-  [ -n "$DMG" ] || die "The build finished but no new DMG appeared in release/."
-  ok "Built $(basename "$DMG")"
-}
-
-# ---------- phase 2: back up, install, push ----------
-
-find_latest_dmg() {
-  DMG="$(ls -t "$REPO"/release/T3-Code-*-arm64.dmg /Applications/T3-Code-*-arm64.dmg 2>/dev/null | head -n1 || true)"
-  [ -n "$DMG" ] || die "No built DMG in release/ or /Applications. Run the full update first."
-}
-
 push_fork() {
   [ "$PUSH" = 1 ] || return 0
-  if [ -z "$(git rev-list "origin/$BRANCH..$BRANCH" 2>/dev/null)" ]; then
-    return 0
-  fi
+  [ -n "$(git rev-list "origin/$BRANCH..$BRANCH" 2>/dev/null)" ] || return 0
   step "Pushing $BRANCH to your GitHub fork"
   local out
   if out="$(git -c credential.helper= -c credential.helper='!gh auth git-credential' push origin "$BRANCH" 2>&1)"; then
@@ -400,151 +194,155 @@ push_fork() {
   else
     printf '%s\n' "$out" | sed 's/^/      /'
     if grep -q 'workflow' <<<"$out"; then
-      warn "Your gh login needs the 'workflow' scope. Run this once, then: $SELF install"
+      warn "Your gh login needs the 'workflow' scope. Run this once, then push again:"
       info "gh auth refresh -h github.com -s workflow"
     fi
-    warn "Push failed. Your app is installed; push later with: $SELF install"
+    warn "Push failed. Your frontend is built; push later with: git push origin $BRANCH"
   fi
 }
 
-install_app() {
-  step "Getting ready to install $(basename "$DMG")"
+# ---------- which version ----------
 
-  if app_running "$NIGHTLY_NAME"; then
-    die "$NIGHTLY_NAME is running. Quit it first; it must never run alongside the Beta."
+step "Finding the installed version"
+if [ -z "$APP_VERSION" ]; then
+  [ -d "$APP_PATH" ] || die "$APP_NAME isn't installed. Get it from https://github.com/pingdotgg/t3code/releases (see FORK.md)."
+  APP_VERSION="$(defaults read "$APP_PATH/Contents/Info" CFBundleShortVersionString 2>/dev/null || true)"
+  [ -n "$APP_VERSION" ] || die "Couldn't read the version of $APP_PATH. Pass it with --version."
+fi
+TAG="v$APP_VERSION"
+ok "$APP_NAME $APP_VERSION → tag $TAG"
+if app_running "$OLD_APP_NAME"; then
+  warn "$OLD_APP_NAME is running. Quit it: it shares ~/.t3 with $APP_NAME and must never run alongside it."
+fi
+
+# ---------- repository ----------
+
+step "Checking the repository"
+
+# Pick up where a conflicted merge left off.
+if git rev-parse -q --verify MERGE_HEAD >/dev/null; then
+  if [ -n "$(git diff --name-only --diff-filter=U)" ]; then
+    warn "A merge is still in progress with unresolved conflicts:"
+    git diff --name-only --diff-filter=U | sed 's/^/      /'
+    die "Resolve them (or run 'git merge --abort'), then run this script again."
   fi
+  info "Finishing the merge you resolved…"
+  git commit --no-edit -q
+  ok "Merge committed"
+  # Up to date with the tag now, but this merge hasn't been checked or built yet.
+  REBUILD=1
+fi
 
-  if inside_t3 && { app_running "$APP_NAME" || service_loaded; }; then
-    echo "$SELF install" | pbcopy 2>/dev/null || true
-    cat <<EOF
+for f in "${GENERATED_FILES[@]}"; do
+  if [ -n "$(git status --porcelain -- "$f")" ]; then
+    git restore --staged --worktree -- "$f"
+    info "${DIM}Discarded a stale build output: $f${R}"
+  fi
+done
 
-    ${B}The build is ready.${R} This script is running inside T3, so it can't quit T3 for you.
-    Quit T3 Code (Beta), then in Terminal or Ghostty run (it's on your clipboard):
+if [ -n "$(git status --porcelain --untracked-files=no)" ]; then
+  git status --short --untracked-files=no | sed 's/^/      /'
+  die "You have uncommitted changes. Commit or stash them first."
+fi
 
-        ${B}$SELF install${R}
+current="$(git branch --show-current)"
+if [ "$current" != "$BRANCH" ]; then
+  info "Switching from '$current' to '$BRANCH'"
+  git switch -q "$BRANCH"
+fi
+ok "On $BRANCH, working tree clean"
 
-EOF
+step "Fetching official releases"
+git fetch -q upstream --tags
+git rev-parse -q --verify "refs/tags/$TAG" >/dev/null \
+  || die "There's no tag $TAG upstream. This app may be a local or preview build; pass a real release with --version."
+ok "Found $TAG"
+
+if ! git merge-base --is-ancestor "$CUSTOM_FRONTEND_COMMIT" "$TAG" 2>/dev/null; then
+  die "$APP_NAME $APP_VERSION is too old to load a custom frontend. Let it update itself (or install the newest Nightly), then run this again."
+fi
+
+# Upstream commits already in the fork that the installed app doesn't have yet. A frontend ahead of
+# the app can call features the app lacks; it usually clears up when the app next updates.
+ahead="$(git rev-list --count "$(git merge-base HEAD upstream/main)" "^$TAG")"
+if [ "$ahead" -gt 0 ]; then
+  warn "The fork already has $ahead upstream commits newer than $TAG. If something breaks, update the app."
+fi
+
+behind="$(git rev-list --count "HEAD..$TAG")"
+if [ "$behind" = 0 ]; then
+  ok "Already includes $TAG"
+  if [ "$REBUILD" = 0 ] && [ -f "$DIST/index.html" ]; then
+    push_fork
+    printf '\n%s✓ Nothing to update.%s Run %st3update --rebuild%s to build anyway.\n' "$GRN$B" "$R" "$B" "$R"
     exit 0
   fi
+else
+  info "$behind new upstream commits. Latest:"
+  git log --format="      ${DIM}%h${R} %s" -n 12 "HEAD..$TAG"
+  [ "$behind" -gt 12 ] && info "${DIM}…and $((behind - 12)) more${R}"
 
-  if app_running "$APP_NAME"; then
-    ask "Quit $APP_NAME now to install the update?" y || die "Stopped. Run '$SELF install' when ready."
-    osascript -e "tell application \"$APP_NAME\" to quit" >/dev/null 2>&1 || true
-    local i=0
-    while app_running "$APP_NAME"; do
-      i=$((i + 1))
-      [ "$i" -le 60 ] || die "$APP_NAME didn't quit within a minute. Quit it yourself and run '$SELF install'."
-      sleep 1
-    done
-    ok "$APP_NAME quit"
-  fi
+  step "Merging $TAG into $BRANCH"
+  PRE_MERGE="$(git rev-parse HEAD)"
+  if ! merge_out="$(git merge --no-edit -q "$TAG" 2>&1)"; then
+    conflicts="$(git diff --name-only --diff-filter=U)"
+    if [ -n "$conflicts" ]; then
+      warn "The merge has conflicts in:"
+      printf '%s\n' "$conflicts" | sed 's/^/      /'
+      cat <<EOF
 
-  # The background service starts its own server on ~/.t3/userdata as soon as the app quits.
-  # Stop it so nothing writes to the database while we copy it and swap the app.
-  SERVICE_WAS_LOADED=0
-  if service_loaded; then
-    SERVICE_WAS_LOADED=1
-    info "Pausing the T3 background service…"
-    launchctl bootout --wait "gui/$(id -u)/$SERVICE_LABEL" 2>/dev/null \
-      || launchctl bootout "gui/$(id -u)/$SERVICE_LABEL" 2>/dev/null || true
-    sleep 1
-    service_loaded && die "Couldn't stop the background service ($SERVICE_LABEL)."
-    ok "Background service paused"
-  fi
-  restore_service_on_exit() {
-    if [ "${SERVICE_WAS_LOADED:-0}" = 1 ] && ! service_loaded && [ -f "$SERVICE_PLIST" ]; then
-      launchctl bootstrap "gui/$(id -u)" "$SERVICE_PLIST" 2>/dev/null || true
-    fi
-  }
-  trap restore_service_on_exit EXIT
-
-  step "Backing up your data"
-  [ -d "$USERDATA" ] || die "$USERDATA doesn't exist."
-  local holders tries=0
-  while holders="$(db_holders)"; [ -n "$holders" ]; do
-    tries=$((tries + 1))
-    if [ "$tries" -gt 30 ]; then
-      warn "These processes still have your T3 database open:"
-      printf '%s\n' "$holders" | while read -r p; do info "  $(ps -o pid=,command= -p "$p" | cut -c1-120)"; done
-      die "Quit them, then run: $SELF install"
-    fi
-    sleep 1
-  done
-  ok "Nothing has your database open"
-  local need avail backup
-  need="$(du -sk "$USERDATA" | cut -f1)"
-  avail="$(df -k "$HOME" | awk 'NR==2 {print $4}')"
-  [ "$avail" -gt $((need + 5 * 1024 * 1024)) ] \
-    || die "Not enough free disk space for a backup ($((need / 1024 / 1024)) GB needed, plus 5 GB to spare)."
-  mkdir -p "$BACKUPS"
-  backup="$BACKUPS/$(date +%F)"
-  [ -e "$backup" ] && backup="$BACKUPS/$(date +%F-%H%M%S)"
-  info "Copying $((need / 1024 / 1024)) GB to $backup …"
-  cp -R "$USERDATA" "$backup"
-  ok "Backed up to $backup"
-
-  step "Installing $APP_NAME"
-  local mnt app
-  mnt="$(mktemp -d)"
-  hdiutil attach -quiet -nobrowse -readonly -mountpoint "$mnt" "$DMG"
-  app="$mnt/$APP_NAME.app"
-  if [ ! -d "$app" ]; then
-    hdiutil detach -quiet "$mnt" || true
-    die "The DMG doesn't contain '$APP_NAME.app'."
-  fi
-  rm -rf "/Applications/.$APP_NAME.new.app"
-  ditto "$app" "/Applications/.$APP_NAME.new.app"
-  hdiutil detach -quiet "$mnt" || hdiutil detach -quiet -force "$mnt" || true
-  rmdir "$mnt" 2>/dev/null || true
-  rm -rf "$APP_PATH"
-  mv "/Applications/.$APP_NAME.new.app" "$APP_PATH"
-  ok "Installed $(defaults read "$APP_PATH/Contents/Info" CFBundleShortVersionString 2>/dev/null || echo 'new build')"
-
-  push_fork
-
-  step "Opening $APP_NAME"
-  open "$APP_PATH"
-  # Wait until the new app's server holds the ownership lock, so the service can't claim the data first.
-  local i=0
-  until [ -n "$(lsof -t "$USERDATA/server-owner.sqlite" 2>/dev/null || true)" ] || [ "$i" -ge 90 ]; do
-    i=$((i + 1)); sleep 1
-  done
-  trap - EXIT
-  if [ "$SERVICE_WAS_LOADED" = 1 ]; then
-    if [ "$i" -ge 90 ]; then
-      warn "$APP_NAME didn't finish starting within 90 seconds, so the background service stays off."
-      info "Once T3 is open, turn it back on with: ~/.t3/bin/t3 service install"
-    # Re-install the service from the new app so it runs the new version, not the old pinned one.
-    elif "$HOME/.t3/bin/t3" service install >/dev/null 2>&1; then
-      ok "Background service updated to the new version"
+    Keep the official changes and re-apply the dashboard lines
+    (search for ${B}showHomeDashboard${R} and ${B}data-home-hero${R}).
+    Then ${B}git add${R} the files and run this script again; it finishes the merge.
+    Or give up for now with: ${B}git merge --abort${R}
+EOF
+      hand_to_agent "Resolve t3update merge conflicts" \
+        "merging $TAG into $BRANCH left conflicts in: $(printf '%s' "$conflicts" | paste -sd, - | sed 's/,/, /g')." \
+        "Resolve every conflict and \`git add\` each file. Leave the merge uncommitted: t3update commits it when I run it again." \
+        "t3update"
     else
-      restore_service_on_exit
-      warn "Couldn't update the background service, so it's back on its old version."
-      info "Fix it later with: ~/.t3/bin/t3 service install"
+      printf '%s\n' "$merge_out" | sed 's/^/      /'
+      warn "The merge failed without leaving conflicts to resolve."
+      hand_to_agent "Fix failed t3update merge" \
+        "\`git merge --no-edit $TAG\` failed without leaving conflicts. Its output: $merge_out" \
+        "Find out why and get the merge through. If it says \"could not fetch from promisor remote\", this is a partial clone (blob:none) missing an upstream file: restore any files the failed merge deleted from HEAD, fetch the missing objects, and retry. Run the merge as \`git merge --no-commit --no-ff $TAG\` and leave it uncommitted (with any conflicts resolved and added): t3update commits it when I run it again." \
+        "t3update"
     fi
+    exit 1
   fi
-
-  prune_backups
-  printf '\n%s✓ Done.%s Your data from before this update is in %s.\n' "$GRN$B" "$R" "$backup"
-  info "Only the $KEEP_BACKUPS newest backups are kept; older ones are deleted after each update."
-  info "If the new build is broken, see 'If something goes wrong' in FORK.md."
-}
-
-# ---------- main ----------
-
-DMG="" PRE_MERGE=""
-if [ "$MODE" = install ]; then
-  [ "$(git branch --show-current)" = "$BRANCH" ] || die "Switch to $BRANCH first."
-  find_latest_dmg
-  install_app
-  exit 0
+  ok "Merged (undo with: git reset --hard ${PRE_MERGE:0:10})"
 fi
 
-merge_and_build
-if [ "$BUILD_ONLY" = 1 ]; then
-  printf '\n%s✓ Built %s.%s Install it with: %s install\n' "$GRN$B" "$(basename "$DMG")" "$R" "$SELF"
-  exit 0
+# ---------- install, check, build ----------
+
+step "Installing dependencies"
+run_logged deps "Fix t3update dependency install" \
+  "\`vp i\` (installing dependencies) failed." \
+  "Fix the cause and commit the fix on $BRANCH." \
+  -- vp i
+ok "Dependencies installed"
+
+if [ "$SKIP_CHECKS" = 0 ]; then
+  step "Typechecking"
+  run_logged typecheck "Fix t3update typecheck errors" \
+    "\`vp run typecheck\` failed after merging $TAG." \
+    "Fix the type errors and commit the fix on $BRANCH." \
+    -- vp run typecheck
+  ok "Typecheck passed"
 fi
-install_app
+
+step "Building the frontend (apps/web)"
+run_logged build "Fix t3update frontend build" \
+  "building the frontend (\`vp build\` in apps/web) failed." \
+  "Fix the cause and commit the fix on $BRANCH." \
+  -- sh -c 'cd apps/web && vp build'
+[ -f "$DIST/index.html" ] || die "The build finished but $DIST/index.html is missing."
+ok "Built $DIST"
+
+push_fork
+
+printf '\n%s✓ Done.%s Your fork is on %s and the T3 window reloads with the new build.\n' "$GRN$B" "$R" "$TAG"
+info "If it doesn't, choose View → Use Custom Frontend… and pick $DIST."
+info "If the new build is broken, View → Restore Bundled Frontend switches back."
 exit 0
 }
