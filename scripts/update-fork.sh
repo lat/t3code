@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Update this fork's frontend to match the installed T3 Code (Nightly): merge the release tag for
 # the installed version, install dependencies, typecheck, build apps/web, push.
+# scripts/t3update-auto.sh runs it in the background after each app update.
 # The Nightly loads apps/web/dist as a custom frontend (docs/user/custom-frontends.md) and reloads
 # when the build lands, so nothing gets installed. Run `scripts/update-fork.sh --help` for options.
 
@@ -123,6 +124,27 @@ EOF
   fi
 }
 
+# Exit code for "not now": the auto job (scripts/t3update-auto.sh) retries later without a fuss.
+SKIPPED=3
+# In --auto mode, stop quietly and let the next run retry; otherwise stop with an error.
+skip_or_die() {
+  if [ "$AUTO" = 1 ]; then
+    printf '%s- skipped: %s%s\n' "$DIM" "$*" "$R"
+    exit "$SKIPPED"
+  fi
+  die "$*"
+}
+
+# True while you might be looking at T3: it's the app in front and you've touched the keyboard or
+# mouse in the last 2 minutes. Reloading while it's in the background or you're away goes unnoticed.
+t3_in_use() {
+  local front idle
+  front="$(lsappinfo info -only name "$(lsappinfo front)" 2>/dev/null || true)"
+  grep -q 'T3 Code' <<<"$front" || return 1
+  idle="$(ioreg -c IOHIDSystem | awk '/HIDIdleTime/ {print int($NF / 1000000000); exit}')"
+  [ "${idle:-0}" -lt 120 ]
+}
+
 # Runs a command with its output logged. On failure, hands the log to an agent and exits.
 #   run_logged <log name> <title> <what happened> <what to do> -- command...
 run_logged() {
@@ -154,15 +176,21 @@ Options:
   --skip-checks   don't run the typecheck
   --no-push       don't push to your GitHub fork
   --no-agent      when the merge, typecheck or build fail, don't open a T3 thread to fix them
+  --when-idle     build in the background, but swap the new build in (which reloads the T3
+                  window) only while T3 isn't in front or you've been away for 2 minutes
+  --auto          used by the background job: implies --when-idle, and stops quietly (exit 3)
+                  instead of switching branches or touching a checkout you're working in
   -h, --help      show this help
 
-It's safe to run inside T3: nothing quits or reinstalls the app.
+It's safe to run inside T3: nothing quits or reinstalls the app. The new build goes to a staging
+folder first and replaces apps/web/dist in one step, so the window reloads once.
+The background job that runs this after app updates: scripts/t3update-auto.sh --help
 EOF
 }
 
 # ---------- args ----------
 
-REBUILD=0 SKIP_CHECKS=0 PUSH=1 AGENT=1 APP_VERSION="" TAG="" PRE_MERGE=""
+REBUILD=0 SKIP_CHECKS=0 PUSH=1 AGENT=1 WHEN_IDLE=0 AUTO=0 APP_VERSION="" TAG="" PRE_MERGE=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --version) [ $# -ge 2 ] || die "--version needs a value."; APP_VERSION="${2#v}"; shift ;;
@@ -171,6 +199,8 @@ while [ $# -gt 0 ]; do
     --skip-checks) SKIP_CHECKS=1 ;;
     --no-push) PUSH=0 ;;
     --no-agent) AGENT=0 ;;
+    --when-idle) WHEN_IDLE=1 ;;
+    --auto) AUTO=1 WHEN_IDLE=1 ;;
     -h|--help) usage; exit 0 ;;
     install|--build-only|--dev|--skip-dev|-y|--yes)
       die "'$1' belonged to the old DMG flow. t3update no longer builds or installs the app; see FORK.md." ;;
@@ -201,6 +231,20 @@ push_fork() {
   fi
 }
 
+# One run at a time, whether you started it or the background job did.
+LOCK="$LOG_DIR/lock"
+mkdir -p "$LOG_DIR"
+if ! mkdir "$LOCK" 2>/dev/null; then
+  holder="$(cat "$LOCK/pid" 2>/dev/null || true)"
+  if [ -n "$holder" ] && kill -0 "$holder" 2>/dev/null; then
+    skip_or_die "t3update is already running (process $holder)."
+  fi
+  rm -rf "$LOCK"
+  mkdir "$LOCK"
+fi
+echo $$ >"$LOCK/pid"
+trap 'rm -rf "$LOCK"' EXIT
+
 # ---------- which version ----------
 
 step "Finding the installed version"
@@ -226,6 +270,7 @@ if git rev-parse -q --verify MERGE_HEAD >/dev/null; then
     git diff --name-only --diff-filter=U | sed 's/^/      /'
     die "Resolve them (or run 'git merge --abort'), then run this script again."
   fi
+  [ "$AUTO" = 1 ] && skip_or_die "a merge is waiting to be finished; run t3update yourself."
   info "Finishing the merge you resolved…"
   git commit --no-edit -q
   ok "Merge committed"
@@ -242,18 +287,19 @@ done
 
 if [ -n "$(git status --porcelain --untracked-files=no)" ]; then
   git status --short --untracked-files=no | sed 's/^/      /'
-  die "You have uncommitted changes. Commit or stash them first."
+  skip_or_die "You have uncommitted changes. Commit or stash them first."
 fi
 
 current="$(git branch --show-current)"
 if [ "$current" != "$BRANCH" ]; then
+  [ "$AUTO" = 1 ] && skip_or_die "you're on '$current', not $BRANCH."
   info "Switching from '$current' to '$BRANCH'"
   git switch -q "$BRANCH"
 fi
 ok "On $BRANCH, working tree clean"
 
 step "Fetching official releases"
-git fetch -q upstream --tags
+git fetch -q upstream --tags || skip_or_die "Couldn't fetch from GitHub."
 git rev-parse -q --verify "refs/tags/$TAG" >/dev/null \
   || die "There's no tag $TAG upstream. This app may be a local or preview build; pass a real release with --version."
 ok "Found $TAG"
@@ -332,12 +378,26 @@ if [ "$SKIP_CHECKS" = 0 ]; then
 fi
 
 step "Building the frontend (apps/web)"
+# Build into a staging folder, then swap it in whole: building straight into dist would empty the
+# folder T3 is showing and reload the window partway through.
+NEXT="$LOG_DIR/dist-next" PREV="$LOG_DIR/dist-prev"
+mkdir -p "$LOG_DIR"
+rm -rf "$NEXT" "$PREV"
 run_logged build "Fix t3update frontend build" \
   "building the frontend (\`vp build\` in apps/web) failed." \
   "Fix the cause and commit the fix on $BRANCH." \
-  -- sh -c 'cd apps/web && vp build'
-[ -f "$DIST/index.html" ] || die "The build finished but $DIST/index.html is missing."
-ok "Built $DIST"
+  -- sh -c 'cd apps/web && exec vp build --outDir "$1" --emptyOutDir' sh "$NEXT"
+[ -f "$NEXT/index.html" ] || die "The build finished but $NEXT/index.html is missing."
+ok "Built"
+
+if [ "$WHEN_IDLE" = 1 ] && t3_in_use; then
+  info "Waiting to reload T3 until it's in the background or you've been away for 2 minutes…"
+  while t3_in_use; do sleep 15; done
+fi
+[ -d "$DIST" ] && mv "$DIST" "$PREV"
+mv "$NEXT" "$DIST"
+rm -rf "$PREV"
+ok "Swapped the new build into $DIST"
 
 push_fork
 

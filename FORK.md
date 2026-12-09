@@ -32,6 +32,28 @@ to the full log (kept in `.git/t3update/`). When the agent is done, run the comm
 failure on the same commits doesn't open a second thread. If T3 isn't running, the prompt goes to
 your clipboard instead. Pass `--no-agent` to turn this off.
 
+### Automatically, in the background
+
+`scripts/t3update-auto.sh install` sets up a macOS background job (launchd agent
+`local.t3update.auto`) that runs `t3update --auto` whenever the Nightly's version changes. It
+wakes when the app's `Info.plist` changes, and once an hour in case that was missed.
+
+It stays out of your way:
+
+- It runs at background priority (low CPU and disk priority), so the build doesn't slow you down.
+- The new build goes to a staging folder (`.git/t3update/dist-next`) and replaces
+  `apps/web/dist` in one step, so the window reloads once, not partway through the build. It waits
+  to swap until T3 isn't the app in front or you haven't touched the keyboard or mouse for 2
+  minutes. Unsent drafts survive the reload, and running agents keep working.
+- It never switches branches, finishes a merge or touches a checkout with uncommitted changes. It
+  waits, shows one notification saying why, and tries again an hour later.
+- When it finishes it shows a notification. When it fails it shows a notification, and the usual
+  fix thread opens in T3. Once the agent commits a fix, the next hourly run tries again.
+
+`scripts/t3update-auto.sh status` shows whether it's on and what it last did (full log in
+`.git/t3update/auto.log`); `scripts/t3update-auto.sh uninstall` removes it. Running `t3update`
+yourself still works; the two never run at the same time.
+
 ### By hand
 
 Copy the version from **About T3 Code**, then:
